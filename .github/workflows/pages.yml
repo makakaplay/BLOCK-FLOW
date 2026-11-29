@@ -1,0 +1,65 @@
+name: Deploy BLOCK FLOW PWA
+on:
+  push:
+    branches: [main]
+    paths: ['BLOCK_FLOW_PWA.zip', '.github/workflows/pages.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: block-flow-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require complete release
+        run: test -f BLOCK_FLOW_PWA.zip
+      - name: Validate and extract web-only release
+        run: |
+          python - <<'PY'
+          import json, pathlib, zipfile, re
+          from pathlib import PurePosixPath
+          root=pathlib.Path('dist')
+          root.mkdir()
+          with zipfile.ZipFile('BLOCK_FLOW_PWA.zip') as z:
+              assert z.testzip() is None
+              for f in z.infolist():
+                  p=PurePosixPath(f.filename)
+                  assert not p.is_absolute() and '..' not in p.parts
+                  assert not (f.external_attr >> 16) & 0o170000 == 0o120000
+                  if f.is_dir(): continue
+                  assert p.name == '.nojekyll' or (p.suffix.lower() in {'.html','.js','.css','.webmanifest','.png','.webp','.jpg','.jpeg','.svg','.mp3','.m4a','.ogg','.wav','.woff2','.ico'} and not any(x.startswith('.') for x in p.parts))
+                  target=root.joinpath(*p.parts)
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(z.read(f))
+          for name in ('index.html','manifest.webmanifest','sw.js','icon-180.png','icon-192.png','icon-512.png'):
+              assert (root/name).is_file(),name
+          m=json.loads((root/'manifest.webmanifest').read_text())
+          assert m['start_url']=='./' and m['scope']=='./' and m['orientation']=='any'
+          sw=(root/'sw.js').read_text()
+          match=re.search(r'const ASSETS = (\[.*?\]);',sw)
+          assert match
+          assets=json.loads(match.group(1))
+          assert all((root/a).is_file() for a in assets)
+          assert set(assets)=={str(p.relative_to(root)) for p in root.rglob('*') if p.is_file() and p.name not in ('sw.js','.nojekyll')}
+          (root/'.nojekyll').touch()
+          print('Validated',len(assets),'offline assets')
+          PY
+          node --check dist/sw.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
